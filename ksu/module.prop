@@ -1,0 +1,6 @@
+id=naticon
+name=昏与晓-图标适配
+version=v1.1.0
+versionCode=110
+author=YUXU
+description=把 App 的桌面图标用作状态栏通知图标（彩色圆角显示），系统已适配的单色图标保持原样。作者 YUXU。依赖 Vector/LSPosed 框架（需 Zygisk），刷入后自动安装并启用 com.android.systemui 作用域，APP 内可看统计、最近记录与自检。

@@ -1,0 +1,21 @@
+# ---- 构建中间产物 ----
+build/
+testapp/build/
+*.idsig
+
+# ---- 本地工具链（JDK / build-tools / android.jar / xposed-api，体积数百 MB）----
+tools/
+tools/*.zip
+tools/*.bin
+tools/*.log
+
+# ---- 签名密钥（自己构建时由 build.sh 自动生成，不要提交）----
+*.jks
+*.keystore
+
+# ---- 编辑器 / 系统 ----
+.workbuddy/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
