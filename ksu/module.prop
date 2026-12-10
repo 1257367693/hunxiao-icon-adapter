@@ -1,6 +1,6 @@
 id=naticon
 name=类原生图标适配
-version=v1.3.0
-versionCode=130
+version=v1.3.1
+versionCode=131
 author=昏与晓
-description=把 App 的桌面图标用作状态栏通知图标（彩色圆角显示），系统已适配的单色图标保持原样。v1.3.0：APP 内新增「应用适配情况」清单——彩色图标＝状态栏显示正常（已适配），黑白图标＝会出现白色方块（未适配、已由模块替换），实测与预估分别标注。作者 昏与晓。依赖 Vector/LSPosed 框架（需 Zygisk），刷入后自动安装并启用 com.android.systemui 作用域。
+description=把 App 的桌面图标用作状态栏通知图标（彩色圆角显示），系统已适配的单色图标保持原样。v1.3.1：统计与结论改为攒 30 秒批量落盘（一段空窗后的第一条仍立即写入），写盘次数大幅下降，耗电与 I/O 更省。v1.3.0：APP 内新增「应用适配情况」清单——彩色图标＝状态栏显示正常（已适配），黑白图标＝会出现白色方块（未适配、已由模块替换），实测与预估分别标注。作者 昏与晓。依赖 Vector/LSPosed 框架（需 Zygisk），刷入后自动安装并启用 com.android.systemui 作用域。

@@ -6,6 +6,8 @@ import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.widget.ImageView;
 
@@ -67,6 +69,14 @@ public class MainHook implements IXposedHookLoadPackage {
     static final String RECENT_MEDIA = "/sdcard/Android/media/io.github.naticon/recent.txt";
     static final java.util.Map<String, Long> counted = new HashMap<>();
     static int statKept, statReplaced, statTotal;
+
+    // ---- 批量落盘：攒 FLUSH_DELAY_MS 再写，避免每来一个图标就写 4 个文件 ----
+    static final long FLUSH_DELAY_MS = 30_000L;
+    /** 一次攒够这么多条就提前写，防止长突发丢太多 */
+    static final int FLUSH_MAX_PENDING = 8;
+    static Handler flushHandler;
+    static boolean flushPending;
+    static int pendingCount;
     static long lastFlush;
 
     @Override
@@ -75,6 +85,7 @@ public class MainHook implements IXposedHookLoadPackage {
         readConfig(true);
         restoreStats();
         restoreAppVerdicts();
+        initFlusher();
         if (debug) XposedBridge.log(TAG + "loaded in SystemUI, mode=" + mode + " debug=" + debug);
         try {
             final Class<?> iconView = XposedHelpers.findClass(
@@ -555,15 +566,82 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + "record " + pkg + " replaced=" + replaced + " bad=" + bad
                     + " mode=" + mode + " => K" + statKept + " R" + statReplaced + " T" + statTotal);
         }
-        flushStats();
+        scheduleFlush();
     }
 
-    private static void flushStats() {
+    /** 挂上落盘用的 Handler（SystemUI 主线程），必须在 restoreStats 之后调用 */
+    static void initFlusher() {
+        try {
+            flushHandler = new Handler(Looper.getMainLooper());
+        } catch (Throwable t) {
+            flushHandler = null;
+        }
+    }
+
+    static final Runnable flushTask = new Runnable() {
+        @Override public void run() {
+            flushStatsNow();
+        }
+    };
+
+    /**
+     * 前后边沿限流：
+     * - 距上次落盘已超过一个窗口 → 立刻写（保证数据尽快可见）
+     * - 窗口内再有变化 → 合并成一次，窗口结束时统一写
+     * - 累计超过 FLUSH_MAX_PENDING 条 → 提前写
+     */
+    private static void scheduleFlush() {
+        long now = System.currentTimeMillis();
+        pendingCount++;
+
+        // 清零请求要立刻生效，不能让用户等一个窗口
+        if (new java.io.File(RESET_MEDIA).exists()) {
+            flushStatsNow();
+            return;
+        }
+
+        if (flushPending && pendingCount >= FLUSH_MAX_PENDING) {
+            flushStatsNow();
+            return;
+        }
+
+        long since = now - lastFlush;
+        if (!flushPending && since >= FLUSH_DELAY_MS) {
+            flushStatsNow();
+            return;
+        }
+
+        if (flushHandler == null) {
+            flushStatsNow();
+            return;
+        }
+        if (!flushPending) {
+            flushPending = true;
+            long delay = Math.max(1000L, FLUSH_DELAY_MS - since);
+            try {
+                flushHandler.postDelayed(flushTask, delay);
+            } catch (Throwable t) {
+                flushPending = false;
+                flushStatsNow();
+            }
+        }
+    }
+
+    /** 真正写盘：4 个文件一次写完 */
+    static void flushStatsNow() {
+        flushPending = false;
+        pendingCount = 0;
+        lastFlush = System.currentTimeMillis();
+        try {
+            if (flushHandler != null) flushHandler.removeCallbacks(flushTask);
+        } catch (Throwable ignored) {
+        }
         if (handleResetRequest()) return;
         String json = buildJson();
         writeFile(STATS_SYS, json);
         writeFile(STATS_MEDIA, json);
         writeApps();
+        if (debug) XposedBridge.log(TAG + "flush stats K" + statKept + " R" + statReplaced + " T" + statTotal);
     }
 
     private static void writeApps() {

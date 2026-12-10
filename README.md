@@ -8,7 +8,8 @@
 - 已验证环境：Redmi 25053RT47C（onyx）/ Android 17 / HyperOS V816
 - 依赖框架：Vector v2.2（Xposed 兼容框架，随 Zygisk Next 运行）
 - 注入作用域：`com.android.systemui`（只改状态栏，不进任何 App 进程）
-- 当前版本：**v1.3.0**（新增「应用适配情况」清单：彩色＝已适配，黑白＝未适配）
+- 当前版本：**v1.3.1**（统计改为攒 30 秒批量落盘，写盘次数下降一个量级）
+- v1.3.0：「应用适配情况」清单——彩色＝已适配，黑白＝未适配
 
 ---
 
@@ -54,7 +55,27 @@ APP 首页会列出手机里所有桌面应用，一眼看出谁在状态栏里�
 
 ---
 
-## 三、APP 界面（Material You）
+## 三、耗电与写盘策略
+
+模块是**纯事件驱动**的：没有定时器、没有 Alarm、没有唤醒锁、没有网络请求，也不做后台轮询。只在系统往状态栏塞图标的那一瞬间干活，判定结果进缓存（图标 48 张、结论 400 条，LRU 淘汰），同一个图标反复弹通知不会重复计算。
+
+| 项目 | 开销 |
+| --- | --- |
+| 单次像素判定 | 64×64 采样，约 1 毫秒 |
+| 单次取图 + 缩放 + 圆角 | 1–3 毫秒，且进缓存 |
+| 内存 | 图标与结论缓存约 3–5 MB，不耗电 |
+| 磁盘写入 | **攒 30 秒批量落盘**（v1.3.1） |
+
+v1.3.1 的写盘策略是**前后边沿限流**：
+
+- 距上次落盘超过 30 秒 → 下一条立刻写（保证数据尽快可见）
+- 30 秒窗口内的其余变化 → 合并成一次，窗口结束时统一写
+- 累计 8 条以上 → 提前写，避免长突发丢数据
+- 点“清零”时 → 立刻写，不等窗口
+
+一次 6 个应用同时刷新的场景，旧逻辑写 24 次文件，现在写 2 次。
+
+## 四、APP 界面（Material You）
 
 打开「类原生图标适配」可以看到：
 
@@ -71,11 +92,11 @@ APP 首页会列出手机里所有桌面应用，一眼看出谁在状态栏里�
 
 ---
 
-## 四、文件清单
+## 五、文件清单
 
 | 文件 | 说明 |
 |---|---|
-| `类原生图标适配-KSU-v1.3.0.zip` | **KernelSU 模块包**（推荐，直接刷入） |
+| `类原生图标适配-KSU-v1.3.1.zip` | **KernelSU 模块包**（推荐，直接刷入） |
 | `类原生图标适配.apk` | 模块本体（Vector/LSPosed 的 Xposed 模块 + 管理界面） |
 | `ksu/` | 模块脚本（module.prop / customize.sh / service.sh / action.sh / uninstall.sh） |
 | `src/` | Java 源码（MainHook 注入、IconJudge 判定、AppStatus 扫描、NotifService 通知监听、MainActivity 界面） |
@@ -97,11 +118,11 @@ apk/app.apk     模块本体
 
 ---
 
-## 五、安装
+## 六、安装
 
 **方式 A：KernelSU（推荐）**
 
-1. KernelSU 管理器 → 模块 → 从本地安装 → 选 `类原生图标适配-KSU-v1.3.0.zip`
+1. KernelSU 管理器 → 模块 → 从本地安装 → 选 `类原生图标适配-KSU-v1.3.1.zip`
 2. 重启（或点模块『操作』按钮）
 3. 无需手动配置：`service.sh` 会自动装 APP、在 Vector 启用模块并把作用域设为 `com.android.systemui`
 
@@ -117,7 +138,7 @@ apk/app.apk     模块本体
 
 ---
 
-## 六、配置
+## 七、配置
 
 改完重启系统界面生效（`killall com.android.systemui`）。
 
@@ -138,7 +159,7 @@ adb shell su -c 'tail -f /data/adb/lspd/log/verbose_*.log | grep NatIcon'
 
 ---
 
-## 七、已知限制
+## 八、已知限制
 
 1. **风格差异**：彩色图标与系统单色状态栏不一样，这是"要彩色"的必然代价。
    剪影模式（`mode=2`）**只作用于背景透明的线条图标**；满幅彩色图标压成剪影会变成整块白色，
@@ -153,7 +174,7 @@ adb shell su -c 'tail -f /data/adb/lspd/log/verbose_*.log | grep NatIcon'
 
 ---
 
-## 八、紧急关闭 / 卸载
+## 九、紧急关闭 / 卸载
 
 ```bash
 # 临时关闭（无需重启手机）
@@ -167,14 +188,14 @@ KernelSU 里删除模块 → 重启
 
 ---
 
-## 九、重新编译
+## 十、重新编译
 
 不需要 Gradle / Android Studio，直接命令行：
 
 ```bash
 bash build.sh                                   # 产出 类原生图标适配.apk
 cp 类原生图标适配.apk ksu/apk/app.apk
-python scripts/mkzip.py ksu 类原生图标适配-KSU-v1.3.0.zip
+python scripts/mkzip.py ksu 类原生图标适配-KSU-v1.3.1.zip
 ```
 
 `tools/` 下需自备工具链（未提交到仓库，体积太大）：
@@ -192,6 +213,6 @@ tools/
 
 ---
 
-## 十、开源协议
+## 十一、开源协议
 
 MIT License © 2026 昏与晓 — 详见 [LICENSE](LICENSE)。

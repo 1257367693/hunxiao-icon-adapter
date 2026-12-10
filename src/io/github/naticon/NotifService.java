@@ -41,6 +41,13 @@ public class NotifService extends NotificationListenerService {
     }
 
     @Override
+    public void onDestroy() {
+        super.onDestroy();
+        // 服务被回收时把攒着的结论落盘，别丢
+        if (savePending || savePendingCount > 0) saveNow();
+    }
+
+    @Override
     public void onListenerConnected() {
         super.onListenerConnected();
         scanAll();
@@ -93,7 +100,58 @@ public class NotifService extends NotificationListenerService {
         }
     }
 
-    static void save() {
+    // ---- 批量落盘：与 SystemUI 侧同一套前后边沿限流策略 ----
+    static final long SAVE_DELAY_MS = 30_000L;
+    static final int SAVE_MAX_PENDING = 8;
+    static Handler saveHandler;
+    static boolean savePending;
+    static int savePendingCount;
+    static long lastSave;
+
+    static final Runnable saveTask = new Runnable() {
+        @Override public void run() {
+            saveNow();
+        }
+    };
+
+    private static void scheduleSave() {
+        long now = System.currentTimeMillis();
+        savePendingCount++;
+        if (saveHandler == null) {
+            try {
+                saveHandler = new Handler(Looper.getMainLooper());
+            } catch (Throwable t) {
+                saveHandler = null;
+            }
+        }
+        if (saveHandler == null || savePendingCount >= SAVE_MAX_PENDING) {
+            saveNow();
+            return;
+        }
+        long since = now - lastSave;
+        if (!savePending && since >= SAVE_DELAY_MS) {
+            saveNow();
+            return;
+        }
+        if (!savePending) {
+            savePending = true;
+            try {
+                saveHandler.postDelayed(saveTask, Math.max(1000L, SAVE_DELAY_MS - since));
+            } catch (Throwable t) {
+                savePending = false;
+                saveNow();
+            }
+        }
+    }
+
+    static void saveNow() {
+        savePending = false;
+        savePendingCount = 0;
+        lastSave = System.currentTimeMillis();
+        try {
+            if (saveHandler != null) saveHandler.removeCallbacks(saveTask);
+        } catch (Throwable ignored) {
+        }
         StringBuilder sb = new StringBuilder(512);
         sb.append("{\"ts\":").append(System.currentTimeMillis()).append(",\"apps\":[");
         boolean first = true;
@@ -143,7 +201,7 @@ public class NotifService extends NotificationListenerService {
             LIVE.put(pkg, new long[]{r.bad ? 0 : 1, System.currentTimeMillis()});
             DETAIL.put(pkg, "通知实测：" + r.detail());
         }
-        save();
+        scheduleSave();
     }
 
     private static void notifyChanged() {

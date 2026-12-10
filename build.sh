@@ -29,7 +29,7 @@ echo "[1/5] aapt2 编译资源"
     --manifest AndroidManifest.xml \
     -I "$AJAR" \
     --min-sdk-version 29 --target-sdk-version 35 \
-    --version-code 130 --version-name 1.3.0 \
+    --version-code 131 --version-name 1.3.1 \
     --java build/gen \
     --auto-add-overlay \
     build/res.zip
