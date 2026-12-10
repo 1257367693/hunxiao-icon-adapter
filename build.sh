@@ -1,5 +1,5 @@
 #!/bin/bash
-# 昏与晓·图标适配 构建脚本：aapt2(资源) -> javac -> d8 -> 组包 -> zipalign -> 签名
+# 类原生图标适配 构建脚本：aapt2(资源) -> javac -> d8 -> 组包 -> zipalign -> 签名
 set -e
 cd "$(dirname "$0")"
 
@@ -19,7 +19,7 @@ export PATH="$(pwd)/tools/jdk-17.0.21.1+2/bin:$PATH"
 BT="$(W "$(pwd)/tools/android-14")"
 AJAR="$(W "$(pwd)/tools/android-35/android.jar")"
 XPAPI="$(W "$(pwd)/tools/xposed-api-82.jar")"
-OUT_NAME="昏与晓-图标适配.apk"
+OUT_NAME="类原生图标适配.apk"
 
 rm -rf build && mkdir -p build/classes build/dex build/apk build/gen
 
@@ -29,7 +29,7 @@ echo "[1/5] aapt2 编译资源"
     --manifest AndroidManifest.xml \
     -I "$AJAR" \
     --min-sdk-version 29 --target-sdk-version 35 \
-    --version-code 110 --version-name 1.1.0 \
+    --version-code 130 --version-name 1.3.0 \
     --java build/gen \
     --auto-add-overlay \
     build/res.zip

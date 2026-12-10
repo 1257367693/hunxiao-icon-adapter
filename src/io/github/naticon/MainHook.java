@@ -45,6 +45,7 @@ public class MainHook implements IXposedHookLoadPackage {
     static boolean debug = false;
     static int fillThreshold = 86;
     static boolean force = false;
+    static String dumpPkg = "";
     static String blockList = "";
     static long lastCfgRead = 0;
 
@@ -73,6 +74,7 @@ public class MainHook implements IXposedHookLoadPackage {
         if (!SYSTEMUI.equals(lp.packageName)) return;
         readConfig(true);
         restoreStats();
+        restoreAppVerdicts();
         if (debug) XposedBridge.log(TAG + "loaded in SystemUI, mode=" + mode + " debug=" + debug);
         try {
             final Class<?> iconView = XposedHelpers.findClass(
@@ -159,8 +161,10 @@ public class MainHook implements IXposedHookLoadPackage {
         if (decisionCache.size() > 400) decisionCache.clear();
         Boolean bad = decisionCache.get(key);
         if (bad == null) {
-            Stats st = analyze(original, view.getContext());
-            boolean byColor = st.colorRatio > 0.02;
+            // 统计与「应用适配情况」都依赖同一套判定，这里统一用 IconJudge
+            IconJudge.Result st = IconJudge.analyzeDrawable(original,
+                    view.getContext().getResources(), fillThreshold);
+            boolean byColor = st.colorRatio > IconJudge.COLOR_RATIO;
             boolean byFill = st.fillRatio * 100 >= fillThreshold;
             boolean empty = st.opaque == 0;
             bad = force || byColor || byFill || empty;
@@ -177,7 +181,7 @@ public class MainHook implements IXposedHookLoadPackage {
             }
         }
         boolean applied = bad && mode != 0;
-        record(pkg, applied, key);
+        record(pkg, applied, bad, key);
 
         if (!bad) {
             replacedViews.remove(view);
@@ -190,7 +194,34 @@ public class MainHook implements IXposedHookLoadPackage {
         param.setResult(replacement);
         replacedViews.put(view, Boolean.TRUE);
         // 立即清掉可能已存在的滤镜
-        if (replacement instanceof BitmapDrawable) replacement.clearColorFilter();
+        replacement.clearColorFilter();
+        if (debug) verifyApplied(view, pkg);
+    }
+
+    static final HashSet<String> verified = new HashSet<>();
+
+    /** 事后校验：系统最终挂在这个 View 上的到底是不是我们给的 Drawable */
+    private static void verifyApplied(View view, String pkg) {
+        final View v = view;
+        try {
+            v.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Drawable d = ((ImageView) v).getDrawable();
+                        boolean ours = d instanceof FixedBitmapDrawable;
+                        String cls = d == null ? "null" : d.getClass().getName();
+                        String key = pkg + "|" + cls;
+                        if (verified.add(key)) {
+                            XposedBridge.log(TAG + "verify " + (ours ? "ok " : "MISSED ") + pkg
+                                    + " drawable=" + cls);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, 300);
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 资源图标按 resId 缓存；位图图标按像素指纹缓存（同一包内可能有多个不同位图图标） */
@@ -242,30 +273,186 @@ public class MainHook implements IXposedHookLoadPackage {
         try {
             Bitmap bmp = appIconCache.get(pkg);
             if (bmp == null) {
-                Drawable appIcon = ctx.getPackageManager().getApplicationIcon(pkg);
-                if (appIcon == null) return null;
-                int size = 96;
-                bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-                Canvas c = new Canvas(bmp);
-                c.drawColor(0x00000000);
-                Drawable d = appIcon.getConstantState() != null
-                        ? appIcon.getConstantState().newDrawable(ctx.getResources()).mutate()
-                        : appIcon;
-                d.setBounds(0, 0, size, size);
-                d.draw(c);
-                bmp = roundCorners(bmp, size);
-                if (mode == 2) bmp = toSilhouette(bmp);
+                bmp = renderBestIcon(ctx, pkg, 96);
+                if (bmp == null) {
+                    if (debug) XposedBridge.log(TAG + "no usable app icon for " + pkg);
+                    return null;
+                }
+                // 剪影模式只对"背景透明"的线条图标有意义；
+                // 满幅彩色图标压成剪影等于整块白色 —— 那正是状态栏白方块的成因，
+                // 所以这里判定为"不适合剪影"就保持彩色，绝不画白块。
+                if (mode == 2 && glyphLike(bmp)) {
+                    bmp = toSilhouette(bmp);
+                } else if (mode == 2) {
+                    if (debug) XposedBridge.log(TAG + "silhouette skipped (full-bleed) " + pkg);
+                }
                 if (debug) {
                     XposedBridge.log(TAG + "icon built " + pkg + " " + bmp.getWidth() + "x" + bmp.getHeight()
                             + " alpha(center)=" + (bmp.getPixel(bmp.getWidth() / 2, bmp.getHeight() / 2) >>> 24)
                             + " alpha(2,2)=" + (bmp.getPixel(2, 2) >>> 24));
                 }
                 appIconCache.put(pkg, bmp);
+                maybeDump(pkg, bmp);
             }
             return new FixedBitmapDrawable(bmp);
         } catch (Throwable t) {
             if (debug) XposedBridge.log(TAG + "build icon fail " + pkg + ": " + t);
             return null;
+        }
+    }
+
+    /**
+     * 依次尝试多种取图方式，并且**校验画出来的结果**：
+     * 空白（全透明）或"整块纯色"（说明只画出了底板/遮罩，图标内容其实丢了）都不接受，
+     * 换下一种方式继续试。这样绝不把一个失败的结果画到状态栏上变成新的方块。
+     *
+     *   1. PackageManager.getApplicationIcon（启动器用的同一份图标）
+     *   2. 该包自己的 Resources 解 drawable（绕开会话级缓存与主题差异）
+     *   3. 直接读 APK 里的图标文件（最原始）
+     */
+    private static Bitmap renderBestIcon(Context ctx, String pkg, int size) {
+        android.content.pm.PackageManager pm = ctx.getPackageManager();
+        android.content.pm.ApplicationInfo ai = null;
+        try {
+            ai = pm.getApplicationInfo(pkg, 0);
+        } catch (Throwable t) {
+            if (debug) XposedBridge.log(TAG + "getApplicationInfo fail " + pkg + ": " + t);
+            return null;
+        }
+
+        // 1)
+        try {
+            Drawable d = pm.getApplicationIcon(pkg);
+            Bitmap b = fit(ctx, d, size);
+            if (valid(b, size)) return roundCorners(b, size);
+        } catch (Throwable t) {
+            if (debug) XposedBridge.log(TAG + "src1 fail " + pkg + ": " + t);
+        }
+
+        // 2)
+        if (ai.icon != 0) {
+            try {
+                android.content.res.Resources r = pm.getResourcesForApplication(ai);
+                Drawable d = r.getDrawable(ai.icon, null);
+                Bitmap b = fit(ctx, d, size);
+                if (valid(b, size)) return roundCorners(b, size);
+            } catch (Throwable t) {
+                if (debug) XposedBridge.log(TAG + "src2 fail " + pkg + ": " + t);
+            }
+        }
+
+        // 3)
+        try {
+            Bitmap raw = decodeIconFromApk(ctx, ai);
+            Bitmap b = fit(ctx, new BitmapDrawable(ctx.getResources(), raw), size);
+            if (valid(b, size)) return roundCorners(b, size);
+        } catch (Throwable t) {
+            if (debug) XposedBridge.log(TAG + "src3 fail " + pkg + ": " + t);
+        }
+        return null;
+    }
+
+    /** 结果校验：有内容（中心可见）且不是"整块单一颜色" */
+    private static boolean valid(Bitmap b, int size) {
+        if (b == null) return false;
+        if ((b.getPixel(size / 2, size / 2) >>> 24) <= 40) return false;
+        try {
+            int[] px = new int[size * size];
+            b.getPixels(px, 0, size, 0, 0, size, size);
+            int first = 0, same = 0, opaque = 0;
+            for (int argb : px) {
+                if ((argb >>> 24) <= 40) continue;
+                if (opaque == 0) first = argb;
+                opaque++;
+                if (argb == first) same++;
+            }
+            if (opaque == 0) return false;
+            // 超过 97% 的像素完全同色 → 大概率只剩底板，别用
+            return same / (float) opaque <= 0.97f;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 等比缩放并居中绘制到正方形画布（不拉伸，留透明边） */
+    private static Bitmap fit(Context ctx, Drawable d, int size) {
+        if (d == null) return null;
+        try {
+            Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(out);
+            c.drawColor(0x00000000);
+            Drawable copy = d;
+            try {
+                if (d.getConstantState() != null) {
+                    copy = d.getConstantState().newDrawable(ctx.getResources()).mutate();
+                }
+            } catch (Throwable ignored) {
+            }
+            int iw = copy.getIntrinsicWidth();
+            int ih = copy.getIntrinsicHeight();
+            if (iw > 0 && ih > 0) {
+                float k = Math.min(size / (float) iw, size / (float) ih);
+                int w = Math.max(1, Math.round(iw * k));
+                int h = Math.max(1, Math.round(ih * k));
+                int l = (size - w) / 2, t = (size - h) / 2;
+                copy.setBounds(l, t, l + w, t + h);
+            } else {
+                copy.setBounds(0, 0, size, size);
+            }
+            copy.draw(c);
+            return out;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 最后一招：直接把图标资源当文件流解出位图（自适应图标是 XML 时会失败，属正常） */
+    private static Bitmap decodeIconFromApk(Context ctx, android.content.pm.ApplicationInfo ai) {
+        try {
+            android.content.res.Resources r = ctx.getPackageManager().getResourcesForApplication(ai);
+            java.io.InputStream in = r.openRawResource(ai.icon);
+            Bitmap b = android.graphics.BitmapFactory.decodeStream(in);
+            in.close();
+            return b;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 是否像"线条/剪影"图标：不透明像素占画布比例较低（背景大片透明） */
+    private static boolean glyphLike(Bitmap b) {
+        try {
+            int w = b.getWidth(), h = b.getHeight();
+            int[] px = new int[w * h];
+            b.getPixels(px, 0, w, 0, 0, w, h);
+            int opaque = 0;
+            for (int argb : px) {
+                if ((argb >>> 24) > 40) opaque++;
+            }
+            return opaque / (float) (w * h) < 0.60f;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 调试用：把最终使用的位图落盘，便于肉眼确认"到底画了什么" */
+    private static void maybeDump(String pkg, Bitmap bmp) {
+        String want = dumpPkg;
+        if (want == null || want.isEmpty()) return;
+        if (!"1".equals(want) && !want.equals(pkg)) return;
+        try {
+            String safe = pkg.replace('.', '_');
+            java.io.File f = new java.io.File(DIR_MEDIA + "/dump_" + safe + ".png");
+            java.io.File dir = f.getParentFile();
+            if (dir != null && !dir.exists()) dir.mkdirs();
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(f, false);
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+            fos.flush();
+            fos.close();
+            f.setReadable(true, false);
+            XposedBridge.log(TAG + "dump " + f.getAbsolutePath());
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "dump fail: " + t);
         }
     }
 
@@ -322,58 +509,7 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     // --------------------------------------------------------------- 像素分析
-    static class Stats {
-        int opaque;
-        float fillRatio;
-        float colorRatio;
-    }
-
-    private static Stats analyze(Drawable d, Context ctx) {
-        Stats st = new Stats();
-        final int S = 64;
-        try {
-            Bitmap bmp = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888);
-            Canvas c = new Canvas(bmp);
-            Drawable copy = d;
-            try {
-                if (d.getConstantState() != null) {
-                    copy = d.getConstantState().newDrawable(ctx.getResources()).mutate();
-                }
-            } catch (Throwable ignored) {
-            }
-            copy.setBounds(0, 0, S, S);
-            copy.draw(c);
-
-            int[] px = new int[S * S];
-            bmp.getPixels(px, 0, S, 0, 0, S, S);
-            int minX = S, minY = S, maxX = -1, maxY = -1, colored = 0, opaque = 0;
-            for (int y = 0; y < S; y++) {
-                for (int x = 0; x < S; x++) {
-                    int argb = px[y * S + x];
-                    int a = argb >>> 24;
-                    if (a <= 40) continue;
-                    opaque++;
-                    if (x < minX) minX = x;
-                    if (y < minY) minY = y;
-                    if (x > maxX) maxX = x;
-                    if (y > maxY) maxY = y;
-                    int r = (argb >> 16) & 0xFF, g = (argb >> 8) & 0xFF, b = argb & 0xFF;
-                    int mx = Math.max(r, Math.max(g, b));
-                    int mn = Math.min(r, Math.min(g, b));
-                    if (mx - mn > 18) colored++;
-                }
-            }
-            st.opaque = opaque;
-            int bw = Math.max(1, maxX - minX + 1), bh = Math.max(1, maxY - minY + 1);
-            st.fillRatio = opaque / (float) (bw * bh);
-            st.colorRatio = opaque == 0 ? 0 : colored / (float) opaque;
-        } catch (Throwable t) {
-            st.opaque = 0;
-            st.fillRatio = 0;
-            st.colorRatio = 0;
-        }
-        return st;
-    }
+    // 判定算法已抽到 IconJudge（APK 界面与状态栏共用同一份，避免两边结论打架）
 
     // ------------------------------------------------------------------ 统计
 
@@ -382,11 +518,16 @@ public class MainHook implements IXposedHookLoadPackage {
     static final String STATS_SYS = "/data/system/naticon/stats.json";
     static final String RESET_MEDIA = DIR_MEDIA + "/reset";
     static final String MODE_MEDIA = DIR_MEDIA + "/mode";
+    /** 应用级判定结果，给 APP 的「应用适配情况」用 */
+    static final String APPS_SYS = "/data/system/naticon/apps.json";
+    static final String APPS_MEDIA = DIR_MEDIA + "/apps.json";
+    /** pkg -> {1 已适配(keep) / 0 未适配(replace), 时间戳} */
+    static final java.util.LinkedHashMap<String, long[]> appVerdicts = new java.util.LinkedHashMap<>();
 
     static final java.util.ArrayList<Object[]> recentList = new java.util.ArrayList<>();
 
     /** 同一图标 10 分钟内只统计一次，避免刷新重复计数 */
-    private static void record(String pkg, boolean replaced, String key) {
+    private static void record(String pkg, boolean replaced, boolean bad, String key) {
         long now = System.currentTimeMillis();
         Long last = counted.get(key);
         if (last != null && now - last < 600_000L) return;
@@ -400,9 +541,19 @@ public class MainHook implements IXposedHookLoadPackage {
         recentList.add(0, new Object[]{pkg, replaced, now});
         while (recentList.size() > 20) recentList.remove(recentList.size() - 1);
 
+        // 记下这个 App 的真实结论：bad（未适配）→ 0，keep → 1
+        appVerdicts.put(pkg, new long[]{bad ? 0 : 1, now});
+        if (appVerdicts.size() > 300) {
+            java.util.Iterator<String> it = appVerdicts.keySet().iterator();
+            if (it.hasNext()) {
+                it.next();
+                it.remove();
+            }
+        }
+
         if (debug) {
-            XposedBridge.log(TAG + "record " + pkg + " replaced=" + replaced + " mode=" + mode
-                    + " => K" + statKept + " R" + statReplaced + " T" + statTotal);
+            XposedBridge.log(TAG + "record " + pkg + " replaced=" + replaced + " bad=" + bad
+                    + " mode=" + mode + " => K" + statKept + " R" + statReplaced + " T" + statTotal);
         }
         flushStats();
     }
@@ -412,6 +563,43 @@ public class MainHook implements IXposedHookLoadPackage {
         String json = buildJson();
         writeFile(STATS_SYS, json);
         writeFile(STATS_MEDIA, json);
+        writeApps();
+    }
+
+    private static void writeApps() {
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("{\"ts\":").append(System.currentTimeMillis()).append(",\"apps\":[");
+        boolean first = true;
+        for (java.util.Map.Entry<String, long[]> e : appVerdicts.entrySet()) {
+            if (!first) sb.append(',');
+            first = false;
+            sb.append("{\"pkg\":\"").append(e.getKey()).append("\",\"v\":")
+              .append(e.getValue()[0]).append(",\"t\":").append(e.getValue()[1]).append('}');
+        }
+        sb.append("]}");
+        String json = sb.toString();
+        writeFile(APPS_SYS, json);
+        writeFile(APPS_MEDIA, json);
+    }
+
+    private static void restoreAppVerdicts() {
+        try {
+            String s = readFile(APPS_SYS);
+            if (s == null || s.isEmpty()) s = readFile(APPS_MEDIA);
+            if (s == null || s.isEmpty()) return;
+            org.json.JSONObject o = new org.json.JSONObject(s);
+            org.json.JSONArray arr = o.optJSONArray("apps");
+            if (arr == null) return;
+            appVerdicts.clear();
+            for (int i = 0; i < arr.length() && i < 300; i++) {
+                org.json.JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                String pkg = it.optString("pkg", "");
+                if (pkg.isEmpty()) continue;
+                appVerdicts.put(pkg, new long[]{it.optInt("v", 1), it.optLong("t", 0)});
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     /** APP 点“清零”时只写一个标记文件，模块看到后把计数归零（无需 root） */
@@ -439,6 +627,7 @@ public class MainHook implements IXposedHookLoadPackage {
         sb.append("{\"kept\":").append(statKept)
           .append(",\"replaced\":").append(statReplaced)
           .append(",\"total\":").append(statTotal)
+          .append(",\"mode\":").append(mode)
           .append(",\"ts\":").append(System.currentTimeMillis())
           .append(",\"recent\":[");
         for (int i = 0; i < recentList.size(); i++) {
@@ -525,6 +714,7 @@ public class MainHook implements IXposedHookLoadPackage {
         debug = getPropInt("persist.naticon.debug", 0) == 1;
         fillThreshold = getPropInt("persist.naticon.fill", 86);
         force = getPropInt("persist.naticon.force", 0) == 1;
+        dumpPkg = getProp("persist.naticon.dump", "");
         blockList = getProp("persist.naticon.block", "");
     }
 

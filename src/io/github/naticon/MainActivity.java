@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -14,6 +15,7 @@ import android.graphics.drawable.Icon;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewOutlineProvider;
@@ -33,8 +35,10 @@ import java.io.InputStreamReader;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * 昏与晓 · 图标适配 —— 主界面（Material You 动态取色）
@@ -55,6 +59,16 @@ public class MainActivity extends Activity {
     private LinearLayout recentList;
     private TextView recentEmpty;
 
+    private TextView filterAll, filterBad, filterKept;
+    private TextView appSummary, appEmpty, appGrant;
+    private LinearLayout appList;
+    private final List<AppStatus.Item> appItems = new ArrayList<>();
+    private int appFilter = 0;              // 0=全部 1=未适配 2=已适配
+    private boolean scanning = false;
+    private boolean scanned = false;
+    private boolean pendingRescan = false;
+    private long lastScanAt = 0;
+
     private int mode = 1;
 
     @Override
@@ -74,13 +88,34 @@ public class MainActivity extends Activity {
         setupLogo();
         setupModeButtons();
         setupActions();
+        setupAppSection();
         showVersion();
+
+        // 通知监听拿到新结论时，顺手刷新清单
+        NotifService.onUpdate = new Runnable() {
+            @Override public void run() {
+                if (scanning) {
+                    pendingRescan = true;
+                    return;
+                }
+                if (System.currentTimeMillis() - lastScanAt < 5000) return;
+                scanApps();
+            }
+        };
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         refresh();
+        updateGrantUi();
+        if (!scanned && !scanning) scanApps();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        NotifService.onUpdate = null;
     }
 
     // ------------------------------------------------------------------ 外观
@@ -123,7 +158,7 @@ public class MainActivity extends Activity {
         TextView tv = findViewById(R.id.tv_version);
         try {
             String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            tv.setText("v" + v + " · 模块名：昏与晓-图标适配");
+            tv.setText("v" + v + " · 作者 昏与晓");
         } catch (Throwable t) {
             tv.setText("v1.1.0");
         }
@@ -135,6 +170,7 @@ public class MainActivity extends Activity {
         findViewById(R.id.btn_refresh).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 refresh();
+                scanApps();
                 toast("已刷新");
             }
         });
@@ -224,6 +260,8 @@ public class MainActivity extends Activity {
                 st.kept = o.optInt("kept", 0);
                 st.replaced = o.optInt("replaced", 0);
                 st.total = o.optInt("total", 0);
+                // 以模块实际生效的模式为准（避免属性与文件不一致导致界面显示错）
+                if (o.has("mode")) st.mode = o.optInt("mode", st.mode);
                 JSONArray arr = o.optJSONArray("recent");
                 if (arr != null) {
                     for (int i = 0; i < arr.length() && i < 20; i++) {
@@ -305,6 +343,218 @@ public class MainActivity extends Activity {
 
             recentList.addView(row);
         }
+    }
+
+    // --------------------------------------------------------------- 应用适配
+
+    private void setupAppSection() {
+        appSummary = findViewById(R.id.app_summary);
+        appEmpty = findViewById(R.id.app_empty);
+        appList = findViewById(R.id.app_list);
+        appGrant = findViewById(R.id.app_grant);
+        filterAll = findViewById(R.id.filter_all);
+        filterBad = findViewById(R.id.filter_bad);
+        filterKept = findViewById(R.id.filter_kept);
+
+        filterAll.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { setFilter(0); }
+        });
+        filterBad.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { setFilter(1); }
+        });
+        filterKept.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { setFilter(2); }
+        });
+        findViewById(R.id.btn_app_scan).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { scanApps(); }
+        });
+
+        appGrant.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+                    toast(getString(R.string.apps_grant_toast));
+                } catch (Throwable t) {
+                    toast("请到 系统设置 → 通知 → 通知使用权 打开");
+                }
+            }
+        });
+
+        renderFilters();
+        appSummary.setText(R.string.apps_scanning);
+    }
+
+    private void setFilter(int f) {
+        appFilter = f;
+        renderFilters();
+        renderAppList();
+    }
+
+    private void renderFilters() {
+        styleFilter(filterAll, appFilter == 0);
+        styleFilter(filterBad, appFilter == 1);
+        styleFilter(filterKept, appFilter == 2);
+    }
+
+    private void styleFilter(TextView v, boolean active) {
+        v.setBackgroundResource(active ? R.drawable.bg_btn_tonal : R.drawable.bg_btn_outline);
+        v.setTextColor(getColor(active ? R.color.md_on_primary_container : R.color.md_on_surface_variant));
+    }
+
+    private void scanApps() {
+        if (scanning) return;
+        scanning = true;
+        appItems.clear();
+        appList.removeAllViews();
+        appEmpty.setVisibility(View.GONE);
+        appSummary.setText(R.string.apps_scanning);
+
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final Map<String, String> detail = new HashMap<>();
+                final Map<String, long[]> measured = loadMeasuredApps(detail);
+                try {
+                    synchronized (NotifService.LIVE) {
+                        for (Map.Entry<String, long[]> e : NotifService.LIVE.entrySet()) {
+                            measured.put(e.getKey(), e.getValue());
+                            String d = NotifService.DETAIL.get(e.getKey());
+                            if (d != null) detail.put(e.getKey(), d);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                final List<AppStatus.Item> list = AppStatus.scan(MainActivity.this, measured, detail,
+                        new AppStatus.Progress() {
+                            @Override public void onProgress(final int done, final int total) {
+                                ui.post(new Runnable() {
+                                    @Override public void run() {
+                                        appSummary.setText(getString(R.string.app_count_scanning, done, total));
+                                    }
+                                });
+                            }
+                        });
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        scanning = false;
+                        scanned = true;
+                        lastScanAt = System.currentTimeMillis();
+                        pendingRescan = false;
+                        appItems.clear();
+                        appItems.addAll(list);
+                        updateSummary();
+                        renderAppList();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private boolean notifAccessGranted() {
+        try {
+            String s = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+            return s != null && s.contains(getPackageName());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void updateGrantUi() {
+        if (appGrant == null) return;
+        appGrant.setVisibility(notifAccessGranted() ? View.GONE : View.VISIBLE);
+    }
+
+    /** 落盘的实测结果：模块在状态栏看到的 + 通知监听看到的（后者更直接，覆盖前者） */
+    private Map<String, long[]> loadMeasuredApps(Map<String, String> detailOut) {
+        Map<String, long[]> out = new HashMap<>();
+        // 运行统计里的最近记录：历史结论，优先级最低
+        out.putAll(AppStatus.parseRecent(readFile(STATS_MEDIA)));
+
+        String s = readFile(AppStatus.APPS_MEDIA);
+        if (s == null || s.trim().isEmpty()) {
+            s = exec("su", "-c", "cat " + AppStatus.APPS_SYS);
+        }
+        out.putAll(AppStatus.parseMeasured(s, detailOut));
+
+        String probe = readFile(NotifService.PROBE_MEDIA);
+        out.putAll(AppStatus.parseMeasured(probe, detailOut));
+        return out;
+    }
+
+    private void updateSummary() {
+        int bad = 0, ok = 0;
+        for (AppStatus.Item it : appItems) {
+            if (it.source == AppStatus.UNKNOWN) continue;
+            if (it.bad) bad++;
+            else ok++;
+        }
+        appSummary.setText(getString(R.string.app_count, ok, bad, appItems.size()));
+    }
+
+    private void renderAppList() {
+        appList.removeAllViews();
+        final List<AppStatus.Item> shown = new ArrayList<>();
+        for (AppStatus.Item it : appItems) {
+            if (appFilter == 1) {
+                if (it.source == AppStatus.UNKNOWN || !it.bad) continue;
+            } else if (appFilter == 2) {
+                if (it.source == AppStatus.UNKNOWN || it.bad) continue;
+            }
+            shown.add(it);
+        }
+        if (shown.isEmpty()) {
+            appEmpty.setVisibility(View.VISIBLE);
+            return;
+        }
+        appEmpty.setVisibility(View.GONE);
+
+        final LayoutInflater inf = LayoutInflater.from(this);
+        final int chunk = 12;
+        for (int i = 0; i < shown.size(); i += chunk) {
+            final int from = i;
+            final int to = Math.min(shown.size(), i + chunk);
+            ui.postDelayed(new Runnable() {
+                @Override public void run() {
+                    for (int k = from; k < to; k++) addAppRow(inf, shown.get(k));
+                }
+            }, (long) (i / chunk) * 16L);
+        }
+    }
+
+    private void addAppRow(LayoutInflater inf, final AppStatus.Item it) {
+        View row = inf.inflate(R.layout.item_app, appList, false);
+        ImageView icon = row.findViewById(R.id.app_icon);
+        TextView name = row.findViewById(R.id.app_name);
+        TextView sub = row.findViewById(R.id.app_sub);
+        TextView tag = row.findViewById(R.id.app_tag);
+
+        if (it.icon != null) icon.setImageBitmap(it.icon);
+        else icon.setImageResource(android.R.drawable.sym_def_app_icon);
+
+        name.setText(it.label);
+        String src = it.source == AppStatus.MEASURED ? getString(R.string.app_src_measured)
+                : it.source == AppStatus.PREDICTED ? getString(R.string.app_src_predicted) : "";
+        sub.setText(src.isEmpty() ? it.pkg : it.pkg + " · " + src);
+
+        if (it.source == AppStatus.UNKNOWN) {
+            tag.setText(R.string.app_tag_unknown);
+            tag.setBackgroundResource(R.drawable.bg_btn_outline);
+            tag.setTextColor(getColor(R.color.md_on_surface_variant));
+        } else if (it.bad) {
+            tag.setText(R.string.app_tag_bad);
+            tag.setBackgroundResource(R.drawable.bg_chip_replaced);
+            tag.setTextColor(getColor(R.color.md_on_tertiary_container));
+        } else {
+            tag.setText(R.string.app_tag_ok);
+            tag.setBackgroundResource(R.drawable.bg_chip_kept);
+            tag.setTextColor(getColor(R.color.md_on_secondary_container));
+        }
+
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                toast(it.label + "：" + it.detail);
+            }
+        });
+        appList.addView(row);
     }
 
     // ------------------------------------------------------------- 测试通知

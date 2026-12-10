@@ -1,22 +1,43 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">昏与晓-图标适配</string>
-    <string name="author">作者 YUXU</string>
-    <string name="title">昏与晓 · 图标适配</string>
+    <string name="app_name">类原生图标适配</string>
+    <string name="author">作者 · 昏与晓</string>
+    <string name="title">类原生图标适配</string>
     <string name="subtitle">桌面图标 → 状态栏通知图标</string>
 
     <string name="stat_title">运行统计</string>
     <string name="stat_kept">已适配</string>
-    <string name="stat_replaced">已替换</string>
+    <string name="stat_replaced">未适配</string>
     <string name="stat_total">共扫描</string>
     <string name="refresh">刷新</string>
     <string name="reset">清零</string>
+
+    <string name="apps_title">应用适配情况</string>
+    <string name="apps_scan">重新扫描</string>
+    <string name="apps_scanning">正在扫描已安装应用…</string>
+    <string name="apps_legend">彩色图标＝状态栏能正常显示（已适配）；黑白图标＝会显示成白色方块（未适配，模块已替换成桌面图标）。点任意一行可看判定依据。</string>
+    <string name="apps_legend2">「实测」来自真实通知图标；「预估」按应用内的通知图标资源推算；「待检测」表示该应用还没发过通知，发一次就会自动落定。</string>
+    <string name="apps_empty">这个分类下暂时没有应用</string>
+    <string name="apps_grant">开启「通知使用权」，即可直接读取每个应用真实的通知图标并自动判定 →</string>
+    <string name="apps_granted">通知读取已授权 · 每个应用发过通知后会自动判定</string>
+    <string name="apps_grant_toast">请在列表里找到「类原生图标适配」并打开开关</string>
+    <string name="filter_all">全部</string>
+    <string name="filter_bad">未适配</string>
+    <string name="filter_kept">已适配</string>
+    <string name="filter_unknown">待检测</string>
+    <string name="app_tag_ok">已适配</string>
+    <string name="app_tag_bad">未适配</string>
+    <string name="app_tag_unknown">待检测</string>
+    <string name="app_src_measured">实测</string>
+    <string name="app_src_predicted">预估</string>
+    <string name="app_count">已适配 %1$d · 未适配 %2$d · 共 %3$d</string>
+    <string name="app_count_scanning">已扫描 %1$d / %2$d</string>
 
     <string name="mode_title">显示模式</string>
     <string name="mode_off">关闭</string>
     <string name="mode_color">彩色图标</string>
     <string name="mode_mono">单色剪影</string>
-    <string name="mode_hint">切换后会自动重启系统界面，状态栏图标立即生效</string>
+    <string name="mode_hint">剪影只作用于背景透明的线条图标；满幅的彩色图标压成剪影会变成白块，因此自动保持彩色</string>
 
     <string name="test_title">自检</string>
     <string name="test_desc">发送三条测试通知：彩色图标与资源图标应被替换成桌面图标，单色图标应保持原样。</string>

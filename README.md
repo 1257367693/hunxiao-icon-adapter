@@ -1,6 +1,6 @@
-# 昏与晓-图标适配
+# 类原生图标适配
 
-**作者：YUXU**
+**作者：昏与晓**
 
 把 **App 的桌面图标**用作状态栏通知图标（彩色、圆角），专治国产 App 通知图标在状态栏被渲染成
 **白/黑方块** 的问题；系统已有适配的单色线条图标 **保持原状不动**。
@@ -8,7 +8,7 @@
 - 已验证环境：Redmi 25053RT47C（onyx）/ Android 17 / HyperOS V816
 - 依赖框架：Vector v2.2（Xposed 兼容框架，随 Zygisk Next 运行）
 - 注入作用域：`com.android.systemui`（只改状态栏，不进任何 App 进程）
-- 当前版本：**v1.2.0**（修复剪影模式把满幅图标压成白块的问题）
+- 当前版本：**v1.3.0**（新增「应用适配情况」清单：彩色＝已适配，黑白＝未适配）
 
 ---
 
@@ -31,30 +31,54 @@
 
 ---
 
-## 二、APP 界面（Material You）
+## 二、应用适配情况（v1.3.0 新增）
 
-打开「昏与晓-图标适配」可以看到：
+APP 首页会列出手机里所有桌面应用，一眼看出谁在状态栏里是**白块**、谁本来就正常：
 
-- **运行统计**：已适配 / 已替换 / 共扫描（分开计数），支持刷新与清零
+| 展示 | 含义 |
+|---|---|
+| 彩色图标 + `已适配` | 状态栏能正常显示图案，模块不动它 |
+| 黑白图标 + `未适配` | 会出现白色/黑色方块，模块已替换成彩色桌面图标 |
+| 彩色图标 + `待检测` | 这个应用还没发过通知，暂时无法判定 |
+
+列表支持「全部 / 未适配 / 已适配」筛选，点任意一行可以看到判定依据（彩色占比、填充占比、来源）。
+
+结论来源按可信度排序，三路合并后展示：
+
+1. **通知实测** —— 授予「通知使用权」后，直接读取每条通知真正携带的小图标并当场判定（最准，无需 root）
+2. **模块实测** —— 状态栏里真实处理过的应用，结论由模块写入 `apps.json`
+3. **预估** —— 按应用内的通知图标资源（`ic_notification` 等）现场跑一遍判定
+4. 都没有就标 `待检测`，等它发一次通知自动落定
+
+判定算法与 hook 共用同一个 `IconJudge` 类，所以**界面结论和状态栏行为不会打架**。
+
+---
+
+## 三、APP 界面（Material You）
+
+打开「类原生图标适配」可以看到：
+
+- **运行统计**：已适配 / 未适配 / 共扫描（分开计数），支持刷新与清零
+- **应用适配情况**：全量应用清单 + 彩色/黑白图标 + 判定来源（见上一节）
 - **显示模式**：关闭 / 彩色图标 / 单色剪影，点一下即时切换
 - **自检**：一键发送三条测试通知（彩色图标、单色图标、资源图标），直接验证效果
 - **最近适配记录**：最近 20 条「应用图标 + 名称 + 包名 + 时间 + 判定标签」
 
 配色取自系统的 Material You 动态色板（`android.R.color.system_*`），跟随壁纸与深浅色模式变化。
 
-统计与记录通过 `/sdcard/Android/media/io.github.naticon/stats.json` 传递，
-**APP 侧无需 root 即可读取**；只有切换模式想要"立刻生效"时才需要 su 重启系统界面。
+统计、清单通过 `/sdcard/Android/media/io.github.naticon/` 传递（`stats.json` / `apps.json` / `probe.json`），
+**APP 侧无需 root 即可读写**；只有切换模式想要"立刻生效"时才需要 su 重启系统界面。
 
 ---
 
-## 三、文件清单
+## 四、文件清单
 
 | 文件 | 说明 |
 |---|---|
-| `昏与晓-图标适配-KSU-v1.2.0.zip` | **KernelSU 模块包**（推荐，直接刷入） |
-| `昏与晓-图标适配.apk` | 模块本体（Vector/LSPosed 的 Xposed 模块 + 管理界面） |
+| `类原生图标适配-KSU-v1.3.0.zip` | **KernelSU 模块包**（推荐，直接刷入） |
+| `类原生图标适配.apk` | 模块本体（Vector/LSPosed 的 Xposed 模块 + 管理界面） |
 | `ksu/` | 模块脚本（module.prop / customize.sh / service.sh / action.sh / uninstall.sh） |
-| `src/` | Java 源码（MainHook 判定逻辑、MainActivity 界面、FixedBitmapDrawable） |
+| `src/` | Java 源码（MainHook 注入、IconJudge 判定、AppStatus 扫描、NotifService 通知监听、MainActivity 界面） |
 | `res/` | Material You 界面资源与启动图标 |
 | `scripts/` | 构建用 Python 小工具（APK 组包、模块打包、DEX 解析、PNG 裁剪） |
 | `testapp/` | 验证用测试 App（三种图标类型一键投放） |
@@ -63,7 +87,7 @@
 模块 zip 内容：
 
 ```
-module.prop     模块信息（名称：昏与晓-图标适配，作者：YUXU）
+module.prop     模块信息（名称：类原生图标适配，作者：昏与晓）
 customize.sh    刷入时安装 APP、设权限
 service.sh      开机后补装 APP、在 Vector 中自动启用并设作用域
 action.sh       KernelSU『操作』按钮：循环切换显示模式
@@ -73,24 +97,27 @@ apk/app.apk     模块本体
 
 ---
 
-## 四、安装
+## 五、安装
 
 **方式 A：KernelSU（推荐）**
 
-1. KernelSU 管理器 → 模块 → 从本地安装 → 选 `昏与晓-图标适配-KSU-v1.2.0.zip`
+1. KernelSU 管理器 → 模块 → 从本地安装 → 选 `类原生图标适配-KSU-v1.3.0.zip`
 2. 重启（或点模块『操作』按钮）
 3. 无需手动配置：`service.sh` 会自动装 APP、在 Vector 启用模块并把作用域设为 `com.android.systemui`
 
 **方式 B：手动**
 
-1. `adb install 昏与晓-图标适配.apk`
-2. Vector / LSPosed 管理器 → 模块 → 勾选「昏与晓-图标适配」
+1. `adb install 类原生图标适配.apk`
+2. Vector / LSPosed 管理器 → 模块 → 勾选「类原生图标适配」
 3. 作用域只勾 **系统界面（com.android.systemui）**
 4. `adb shell su -c 'killall com.android.systemui'`
 
+**想要「应用适配情况」立刻有数据**：打开 APP → 点「开启通知使用权」→ 在系统设置里给
+「类原生图标适配」打开开关。之后凡是发过通知的应用都会自动判定。
+
 ---
 
-## 五、配置
+## 六、配置
 
 改完重启系统界面生效（`killall com.android.systemui`）。
 
@@ -111,7 +138,7 @@ adb shell su -c 'tail -f /data/adb/lspd/log/verbose_*.log | grep NatIcon'
 
 ---
 
-## 六、已知限制
+## 七、已知限制
 
 1. **风格差异**：彩色图标与系统单色状态栏不一样，这是"要彩色"的必然代价。
    剪影模式（`mode=2`）**只作用于背景透明的线条图标**；满幅彩色图标压成剪影会变成整块白色，
@@ -121,10 +148,12 @@ adb shell su -c 'tail -f /data/adb/lspd/log/verbose_*.log | grep NatIcon'
 4. **URI 类型图标不处理**：加载需跨进程读取，为不在 UI 线程冒险，保持原样。
 5. **跨包取图需要可见性**：Android 11+ 的应用可见性限制会让 `getApplicationIcon` 抛
    `NameNotFoundException`（模块已声明 `QUERY_ALL_PACKAGES`；系统界面本身不受影响）。
+6. **清单覆盖率**：`待检测` 的应用多是因为它还没发过任何通知——通知小图标只能从真实通知里读，
+   Android 没有"查询某应用通知图标"的公开接口。用一段时间后清单会自己补全。
 
 ---
 
-## 七、紧急关闭 / 卸载
+## 八、紧急关闭 / 卸载
 
 ```bash
 # 临时关闭（无需重启手机）
@@ -138,14 +167,14 @@ KernelSU 里删除模块 → 重启
 
 ---
 
-## 八、重新编译
+## 九、重新编译
 
 不需要 Gradle / Android Studio，直接命令行：
 
 ```bash
-bash build.sh                                   # 产出 昏与晓-图标适配.apk
-cp 昏与晓-图标适配.apk ksu/apk/app.apk
-python scripts/mkzip.py ksu 昏与晓-图标适配-KSU-v1.2.0.zip
+bash build.sh                                   # 产出 类原生图标适配.apk
+cp 类原生图标适配.apk ksu/apk/app.apk
+python scripts/mkzip.py ksu 类原生图标适配-KSU-v1.3.0.zip
 ```
 
 `tools/` 下需自备工具链（未提交到仓库，体积太大）：
@@ -163,7 +192,6 @@ tools/
 
 ---
 
-## 九、开源协议
+## 十、开源协议
 
-MIT License © 2026 YUXU — 详见 [LICENSE](LICENSE)。
-
+MIT License © 2026 昏与晓 — 详见 [LICENSE](LICENSE)。

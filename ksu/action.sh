@@ -17,7 +17,7 @@ mkdir -p /sdcard/Android/media/io.github.naticon
 echo "$next" > /sdcard/Android/media/io.github.naticon/mode
 killall com.android.systemui 2>/dev/null
 
-echo "昏与晓-图标适配 · 作者 YUXU"
+echo "类原生图标适配 · 作者 昏与晓"
 echo "当前模式：$desc（mode=$next）"
 echo ""
 echo "可调项（改完重启系统界面即生效）："
@@ -26,4 +26,4 @@ echo "  persist.naticon.fill=86   实心块判定阈值(%)"
 echo "  persist.naticon.force=1   忽略判定，全部替换"
 echo "  persist.naticon.block=com.a,com.b   跳过指定应用"
 echo ""
-echo "统计与最近记录：打开 APP「昏与晓-图标适配」查看"
+echo "统计、应用适配清单与最近记录：打开 APP「类原生图标适配」查看"

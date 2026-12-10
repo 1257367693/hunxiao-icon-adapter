@@ -23,6 +23,20 @@
         <item name="android:focusable">true</item>
     </style>
 
+    <!-- 筛选小按钮 -->
+    <style name="Btn.Filter" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">32dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/md_on_surface_variant</item>
+        <item name="android:background">@drawable/bg_btn_outline</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
     <!-- 次按钮（色调容器） -->
     <style name="Btn.Tonal" parent="">
         <item name="android:layout_width">0dp</item>
