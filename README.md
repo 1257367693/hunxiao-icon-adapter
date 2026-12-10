@@ -8,6 +8,7 @@
 - 已验证环境：Redmi 25053RT47C（onyx）/ Android 17 / HyperOS V816
 - 依赖框架：Vector v2.2（Xposed 兼容框架，随 Zygisk Next 运行）
 - 注入作用域：`com.android.systemui`（只改状态栏，不进任何 App 进程）
+- 当前版本：**v1.2.0**（修复剪影模式把满幅图标压成白块的问题）
 
 ---
 
@@ -50,7 +51,7 @@
 
 | 文件 | 说明 |
 |---|---|
-| `昏与晓-图标适配-KSU-v1.1.0.zip` | **KernelSU 模块包**（推荐，直接刷入） |
+| `昏与晓-图标适配-KSU-v1.2.0.zip` | **KernelSU 模块包**（推荐，直接刷入） |
 | `昏与晓-图标适配.apk` | 模块本体（Vector/LSPosed 的 Xposed 模块 + 管理界面） |
 | `ksu/` | 模块脚本（module.prop / customize.sh / service.sh / action.sh / uninstall.sh） |
 | `src/` | Java 源码（MainHook 判定逻辑、MainActivity 界面、FixedBitmapDrawable） |
@@ -76,7 +77,7 @@ apk/app.apk     模块本体
 
 **方式 A：KernelSU（推荐）**
 
-1. KernelSU 管理器 → 模块 → 从本地安装 → 选 `昏与晓-图标适配-KSU-v1.1.0.zip`
+1. KernelSU 管理器 → 模块 → 从本地安装 → 选 `昏与晓-图标适配-KSU-v1.2.0.zip`
 2. 重启（或点模块『操作』按钮）
 3. 无需手动配置：`service.sh` 会自动装 APP、在 Vector 启用模块并把作用域设为 `com.android.systemui`
 
@@ -100,6 +101,7 @@ apk/app.apk     模块本体
 | `persist.naticon.fill` | `86` | 实心块判定阈值（%），越大越宽容 |
 | `persist.naticon.force` | `0` | `1` 忽略判定，全部替换 |
 | `persist.naticon.block` | 空 | 跳过的包名，逗号分隔 |
+| `persist.naticon.dump` | 空 | 填包名（或 `1`）把最终用的位图导出成 PNG，排查"画出来到底是什么" |
 
 ```bash
 # 看判定日志
@@ -111,10 +113,14 @@ adb shell su -c 'tail -f /data/adb/lspd/log/verbose_*.log | grep NatIcon'
 
 ## 六、已知限制
 
-1. **风格差异**：彩色图标与系统单色状态栏不一样，这是"要彩色"的必然代价（可切 `mode=2` 用剪影）。
+1. **风格差异**：彩色图标与系统单色状态栏不一样，这是"要彩色"的必然代价。
+   剪影模式（`mode=2`）**只作用于背景透明的线条图标**；满幅彩色图标压成剪影会变成整块白色，
+   所以会自动回退为彩色——白方块正是这么来的，v1.2.0 已修复。
 2. **通知分组**：同一 App 多条通知在状态栏只显示系统提供的"组图标"，不属于 App 自身图标，故不处理。
 3. **系统通知不处理**：`android` / `com.android.systemui` 的图标一律跳过，避免影响信号、电量等。
 4. **URI 类型图标不处理**：加载需跨进程读取，为不在 UI 线程冒险，保持原样。
+5. **跨包取图需要可见性**：Android 11+ 的应用可见性限制会让 `getApplicationIcon` 抛
+   `NameNotFoundException`（模块已声明 `QUERY_ALL_PACKAGES`；系统界面本身不受影响）。
 
 ---
 
@@ -139,7 +145,7 @@ KernelSU 里删除模块 → 重启
 ```bash
 bash build.sh                                   # 产出 昏与晓-图标适配.apk
 cp 昏与晓-图标适配.apk ksu/apk/app.apk
-python scripts/mkzip.py ksu 昏与晓-图标适配-KSU-v1.1.0.zip
+python scripts/mkzip.py ksu 昏与晓-图标适配-KSU-v1.2.0.zip
 ```
 
 `tools/` 下需自备工具链（未提交到仓库，体积太大）：
